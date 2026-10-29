@@ -1,6 +1,6 @@
 # Draft: fill in the release URL and checksum before installation.
 class PaypalCli < Formula
-  desc "PayPal developer CLI"
+  desc "PayPal Developer Tools"
   homepage "https://developer.paypal.com/"
   url "" # TODO: Published @paypal/cli tarball URL
   sha256 "" # TODO: SHA-256 of the published tarball
