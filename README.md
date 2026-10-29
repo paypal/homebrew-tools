@@ -47,4 +47,6 @@ brew uninstall paypal/tools/paypal-cli
 
 ## License
 
+This repository is licensed under [Apache 2.0](LICENSE).
+
 The PayPal CLI is licensed under Apache 2.0.
