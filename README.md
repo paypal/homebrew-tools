@@ -6,7 +6,7 @@ Homebrew formulae for PayPal Developer Tools.
 
 | Formula | Command | Description |
 | --- | --- | --- |
-| [`paypal-cli`](Formula/paypal-cli.rb) | `paypal` | PayPal Developer Tools |
+| [`developer-cli`](Formula/developer-cli.rb) | `paypal` | PayPal Developer Tools |
 
 ## Requirements
 
@@ -18,10 +18,10 @@ Homebrew installs Node.js as a dependency. You do not need to install Node.js or
 ## Install
 
 ```sh
-brew install paypal/tools/paypal-cli
+brew install paypal/tools/developer-cli
 ```
 
-The formula installs the published `@paypal/cli` npm package and makes the `paypal` command available.
+The formula installs the published `@paypal/developer-cli` npm package and makes the `paypal` command available.
 
 Verify the installation and explore the commands:
 
@@ -36,17 +36,17 @@ Update a Homebrew installation through Homebrew:
 
 ```sh
 brew update
-brew upgrade paypal/tools/paypal-cli
+brew upgrade paypal/tools/developer-cli
 ```
 
 ## Uninstall
 
 ```sh
-brew uninstall paypal/tools/paypal-cli
+brew uninstall paypal/tools/developer-cli
 ```
 
 ## License
 
 This repository is licensed under [Apache 2.0](LICENSE).
 
-The PayPal CLI is licensed under Apache 2.0.
+The PayPal Developer CLI is licensed under Apache 2.0.
