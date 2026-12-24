@@ -1,0 +1,171 @@
+# Opens a PR that moves Formula/developer-cli.rb to the version npm tags `latest`
+# for @paypal/developer-cli. Runs every 6 hours, and on demand right after a public
+# release is approved on npmjs (`gh workflow run bump-developer-cli.yml`).
+#
+# The formula is installed and tested here, before the PR is opened, because PRs
+# opened with GITHUB_TOKEN don't trigger other workflows. Run it with dry_run to check
+# everything except opening the PR, even when the formula is already up to date.
+name: Bump developer-cli
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to bump to, for example 0.2.0. Leave empty for npm's latest."
+        required: false
+        type: string
+      dry_run:
+        description: "Check the version, edit and install/test/audit the formula, but don't open a PR. Also runs when the formula is already at that version."
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bump-developer-cli
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      FORMULA: Formula/developer-cli.rb
+      PACKAGE: "@paypal/developer-cli"
+      GH_TOKEN: ${{ github.token }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the target version
+        id: target
+        env:
+          REQUESTED: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          semver='^[0-9]+\.[0-9]+\.[0-9]+$'
+
+          current=$(sed -nE 's|^  url ".*/developer-cli-([^"/]+)\.tgz"$|\1|p' "$FORMULA")
+          [[ "$current" =~ $semver ]] || { echo "::error::Could not read the current version from $FORMULA"; exit 1; }
+
+          ref="${REQUESTED:-latest}"
+          [[ "$ref" == latest || "$ref" =~ $semver ]] || { echo "::error::Version must look like X.Y.Z: $ref"; exit 1; }
+
+          manifest=$(curl -fsSL --retry 3 "https://registry.npmjs.org/@paypal%2fdeveloper-cli/$ref")
+          version=$(jq -r '.version' <<<"$manifest")
+          tarball=$(jq -r '.dist.tarball' <<<"$manifest")
+          integrity=$(jq -r '.dist.integrity' <<<"$manifest")
+
+          [[ "$version" =~ $semver ]] || { echo "::error::npm returned an unexpected version: $version"; exit 1; }
+          [[ "$tarball" == "https://registry.npmjs.org/@paypal/developer-cli/-/developer-cli-$version.tgz" ]] \
+            || { echo "::error::Unexpected tarball URL: $tarball"; exit 1; }
+          [[ "$integrity" == sha512-* ]] || { echo "::error::Missing sha512 integrity for $version"; exit 1; }
+
+          newer=$(python3 -c 'import sys; v = lambda s: tuple(map(int, s.split("."))); print(int(v(sys.argv[2]) > v(sys.argv[1])))' "$current" "$version")
+          branch="bump/developer-cli-$version"
+
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "Dry run: checking $current -> $version without opening a PR."
+          fi
+
+          # Skip a version only when it already has a PR (open, closed or merged). A branch
+          # without a PR is left over from a failed run, and the PR step replaces it.
+          existing_pr=""
+          if [[ "$DRY_RUN" != true ]]; then
+            existing_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all \
+              --json number --jq '.[0].number // empty')
+          fi
+
+          if [[ "$newer" != 1 && "$DRY_RUN" != true ]]; then
+            echo "Formula is at $current; npm $ref is $version. Nothing to bump."
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$existing_pr" ]]; then
+            echo "PR #$existing_pr already proposes $version from $branch. Nothing to do."
+            echo "bump=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Bumping $current -> $version"
+            {
+              echo "bump=true"
+              echo "current=$current"
+              echo "version=$version"
+              echo "tarball=$tarball"
+              echo "integrity=$integrity"
+              echo "branch=$branch"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download and verify the tarball
+        id: tarball
+        if: steps.target.outputs.bump == 'true'
+        env:
+          TARBALL: ${{ steps.target.outputs.tarball }}
+          INTEGRITY: ${{ steps.target.outputs.integrity }}
+        run: |
+          set -euo pipefail
+          file="$RUNNER_TEMP/developer-cli.tgz"
+          curl -fsSL --retry 3 -o "$file" "$TARBALL"
+
+          actual="sha512-$(openssl dgst -sha512 -binary "$file" | base64 | tr -d '\n')"
+          [[ "$actual" == "$INTEGRITY" ]] || { echo "::error::Tarball doesn't match npm's integrity ($actual != $INTEGRITY)"; exit 1; }
+
+          echo "sha256=$(shasum -a 256 "$file" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Update the formula
+        if: steps.target.outputs.bump == 'true'
+        env:
+          URL: ${{ steps.target.outputs.tarball }}
+          SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          perl -pi -e 's|^  url ".*"$|  url "$ENV{URL}"|; s|^  sha256 ".*"$|  sha256 "$ENV{SHA256}"|' "$FORMULA"
+          grep -qxF "  url \"$URL\"" "$FORMULA"
+          grep -qxF "  sha256 \"$SHA256\"" "$FORMULA"
+          git diff
+
+      - name: Install and test the formula
+        if: steps.target.outputs.bump == 'true'
+        run: |
+          set -euo pipefail
+          tap_dir="$(brew --repository)/Library/Taps/paypal/homebrew-tools"
+          mkdir -p "$(dirname "$tap_dir")"
+          ln -s "$GITHUB_WORKSPACE" "$tap_dir"
+          # No `grep -q`: exiting early can SIGPIPE brew and fail the pipeline under pipefail.
+          if brew commands --quiet | grep -x trust >/dev/null; then
+            brew trust --tap paypal/tools
+          fi
+
+          brew install --build-from-source paypal/tools/developer-cli
+          brew test paypal/tools/developer-cli
+          brew audit --strict --formula paypal/tools/developer-cli
+
+      - name: Open the pull request
+        if: steps.target.outputs.bump == 'true' && inputs.dry_run != true
+        env:
+          CURRENT: ${{ steps.target.outputs.current }}
+          VERSION: ${{ steps.target.outputs.version }}
+          BRANCH: ${{ steps.target.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "chore: bump developer-cli to $VERSION"
+          # --force replaces a branch left by a run that failed before opening its PR.
+          # It never touches a branch with a PR: the version check above skips those.
+          git push --force origin "$BRANCH"
+
+          gh pr create --base main --head "$BRANCH" \
+            --title "chore: bump developer-cli to $VERSION" \
+            --body "Moves the \`developer-cli\` formula from $CURRENT to $VERSION, the version npm tags \`latest\` for \`$PACKAGE\`.
+
+          The tarball matched npm's published sha512, and \`brew install\`, \`brew test\` and \`brew audit --strict\` passed on macOS in [this run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID).
+
+          npm: https://www.npmjs.com/package/@paypal/developer-cli/v/$VERSION"
