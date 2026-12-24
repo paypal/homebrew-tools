@@ -76,11 +76,19 @@ jobs:
             echo "Dry run: checking $current -> $version without opening a PR."
           fi
 
+          # Skip a version only when it already has a PR (open, closed or merged). A branch
+          # without a PR is left over from a failed run, and the PR step replaces it.
+          existing_pr=""
+          if [[ "$DRY_RUN" != true ]]; then
+            existing_pr=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state all \
+              --json number --jq '.[0].number // empty')
+          fi
+
           if [[ "$newer" != 1 && "$DRY_RUN" != true ]]; then
             echo "Formula is at $current; npm $ref is $version. Nothing to bump."
             echo "bump=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$DRY_RUN" != true ]] && git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
-            echo "Branch $branch already exists, so a bump PR for $version is already open or was closed."
+          elif [[ -n "$existing_pr" ]]; then
+            echo "PR #$existing_pr already proposes $version from $branch. Nothing to do."
             echo "bump=false" >> "$GITHUB_OUTPUT"
           else
             echo "Bumping $current -> $version"
@@ -129,7 +137,8 @@ jobs:
           tap_dir="$(brew --repository)/Library/Taps/paypal/homebrew-tools"
           mkdir -p "$(dirname "$tap_dir")"
           ln -s "$GITHUB_WORKSPACE" "$tap_dir"
-          if brew commands --quiet | grep -qx trust; then
+          # No `grep -q`: exiting early can SIGPIPE brew and fail the pipeline under pipefail.
+          if brew commands --quiet | grep -x trust >/dev/null; then
             brew trust --tap paypal/tools
           fi
 
@@ -149,7 +158,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git commit -am "chore: bump developer-cli to $VERSION"
-          git push origin "$BRANCH"
+          # --force replaces a branch left by a run that failed before opening its PR.
+          # It never touches a branch with a PR: the version check above skips those.
+          git push --force origin "$BRANCH"
 
           gh pr create --base main --head "$BRANCH" \
             --title "chore: bump developer-cli to $VERSION" \
